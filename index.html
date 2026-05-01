@@ -1,0 +1,1081 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vite + React</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+
+const ODSKOK_CM = 13;
+const MEDZERA_UKLADANIA_CM = 2;
+const HORNA_CAST_POMER = 2 / 3;
+const SPODNA_CAST_POMER = 1 / 3;
+const MAX_SCHODOV = 99;
+const MIN_PREKRYTIE_CM = 50;
+const MIN_VYSKA_CM = 12;
+
+const FARBY = {
+  prirodnyBeton: {
+    nazov: "Prírodný betón",
+    vypln: "#b9b9b4",
+    vyplnSvetla: "#d4d4cf",
+    ciara: "#73736d",
+    tien: "#9c9c96",
+    bocna: "#a9a9a3",
+  },
+  antracitovyBeton: {
+    nazov: "Antracitový betón",
+    vypln: "#4a4f58",
+    vyplnSvetla: "#666c76",
+    ciara: "#232830",
+    tien: "#383d46",
+    bocna: "#434852",
+  },
+};
+
+function clampNumber(x, min = 0) {
+  const n = Number(String(x).replace(",", "."));
+  if (!Number.isFinite(n)) return min;
+  return Math.max(n, min);
+}
+
+function clampValue(v, min, max) {
+  return Math.min(Math.max(v, min), max);
+}
+
+function vytvorSchod(index) {
+  return {
+    id: index,
+    nazov: `Schod ${index}`,
+    a: 100,
+    b: 60,
+    c: 15,
+    farba: index % 2 === 0 ? "antracitovyBeton" : "prirodnyBeton",
+    posunSmer: "center",
+    posunCm: 0,
+    repeatPrevious: false,
+    levitation: {
+      front: index === 1,
+      left: false,
+      right: false,
+    },
+  };
+}
+
+function skopirujSchodZPredosleho(prevStep, currentStep) {
+  return {
+    ...currentStep,
+    a: prevStep.a,
+    b: prevStep.b,
+    c: prevStep.c,
+    farba: prevStep.farba,
+    posunSmer: prevStep.posunSmer,
+    posunCm: prevStep.posunCm,
+    levitation: { ...prevStep.levitation },
+    repeatPrevious: true,
+  };
+}
+
+function getInsets(model) {
+  return {
+    left: model.levitation.left ? ODSKOK_CM : 0,
+    right: model.levitation.right ? ODSKOK_CM : 0,
+    front: model.levitation.front ? ODSKOK_CM : 0,
+  };
+}
+
+function minimalnaSirka(model) {
+  return model.levitation.left || model.levitation.right ? 100 : 60;
+}
+
+function minimalnaHlbka(model) {
+  return model.levitation.front ? 45 : 28;
+}
+
+function vypocitajModel(schod) {
+  const a = clampNumber(schod.a, 0);
+  const b = clampNumber(schod.b, 0);
+  const c = clampNumber(schod.c, 0);
+  const posunCm = clampNumber(schod.posunCm, 0);
+  const topH = c * HORNA_CAST_POMER;
+  const bottomH = c * SPODNA_CAST_POMER;
+  const insets = getInsets(schod);
+  const bottomWidth = Math.max(a - insets.left - insets.right, 0);
+  const bottomDepth = Math.max(b - insets.front, 0);
+
+  return {
+    ...schod,
+    a,
+    b,
+    c,
+    posunCm,
+    topH,
+    bottomH,
+    insets,
+    bottomWidth,
+    bottomDepth,
+    minA: minimalnaSirka(schod),
+    minB: minimalnaHlbka(schod),
+    minC: MIN_VYSKA_CM,
+    farbaData: FARBY[schod.farba] || FARBY.prirodnyBeton,
+  };
+}
+
+function vypocitajUlozenie(modely) {
+  const ulozenia = [];
+
+  modely.forEach((model, index) => {
+    if (index === 0) {
+      ulozenia.push({
+        index,
+        leftOffset: 0,
+        centerX: model.a / 2,
+        baseHeight: 0,
+        upperFront: 0,
+        lowerFront: model.levitation.front ? ODSKOK_CM : 0,
+      });
+      return;
+    }
+
+    const predoslyModel = modely[index - 1];
+    const predosleUlozenie = ulozenia[index - 1];
+    const zadnaPlochaPredosleho = predosleUlozenie.upperFront + predoslyModel.b;
+
+    const upperFront = model.levitation.front
+      ? zadnaPlochaPredosleho - MEDZERA_UKLADANIA_CM - ODSKOK_CM
+      : zadnaPlochaPredosleho - MEDZERA_UKLADANIA_CM;
+
+    const lowerFront = model.levitation.front
+      ? zadnaPlochaPredosleho - MEDZERA_UKLADANIA_CM
+      : upperFront;
+
+    const centerPred = predosleUlozenie.leftOffset + predoslyModel.a / 2;
+    const signedShift = model.posunSmer === "left" ? -model.posunCm : model.posunSmer === "right" ? model.posunCm : 0;
+    const centerX = centerPred + signedShift;
+    const leftOffset = centerX - model.a / 2;
+    const baseHeight = predosleUlozenie.baseHeight + predoslyModel.c;
+
+    ulozenia.push({
+      index,
+      leftOffset,
+      centerX,
+      baseHeight,
+      upperFront,
+      lowerFront,
+    });
+  });
+
+  return ulozenia;
+}
+
+function validujSchod(model) {
+  const chyby = [];
+  const fieldErrors = {};
+
+  if (model.a < model.minA) {
+    const msg = `Minimálna šírka je ${model.minA} cm.`;
+    chyby.push(msg);
+    fieldErrors.a = msg;
+  }
+
+  if (model.b < model.minB) {
+    const msg = model.levitation.front
+      ? "Ak je levitovanie z prednej strany, minimálna hĺbka je 45 cm."
+      : "Minimálna hĺbka je 28 cm.";
+    chyby.push(msg);
+    fieldErrors.b = msg;
+  }
+
+  if (model.c < model.minC) {
+    const msg = `Minimálna výška je ${model.minC} cm.`;
+    chyby.push(msg);
+    fieldErrors.c = msg;
+  }
+
+  return { chyby, fieldErrors };
+}
+
+function validujProjekt(modely, ulozenia) {
+  const vysledok = modely.map((model) => {
+    const lokalne = validujSchod(model);
+    return { chyby: [...lokalne.chyby], fieldErrors: { ...lokalne.fieldErrors }, prekrytie: null };
+  });
+
+  for (let i = 1; i < modely.length; i += 1) {
+    const pred = modely[i - 1];
+    const akt = modely[i];
+    const ulozPred = ulozenia[i - 1];
+    const ulozAkt = ulozenia[i];
+
+    const predL = ulozPred.leftOffset;
+    const predR = ulozPred.leftOffset + pred.a;
+    const aktL = ulozAkt.leftOffset;
+    const aktR = ulozAkt.leftOffset + akt.a;
+    const prekrytie = Math.max(0, Math.min(predR, aktR) - Math.max(predL, aktL));
+
+    vysledok[i].prekrytie = prekrytie;
+
+    if (prekrytie < MIN_PREKRYTIE_CM) {
+      const msg = `Bočné prekrytie so ${pred.nazov.toLowerCase()} musí byť aspoň ${MIN_PREKRYTIE_CM} cm.`;
+      vysledok[i].chyby.push(msg);
+      vysledok[i].fieldErrors.posun = msg;
+    }
+  }
+
+  return vysledok;
+}
+
+function statusSchodu(validacia) {
+  return validacia.chyby.length > 0 ? "error" : "ok";
+}
+
+function polygonPoints(points) {
+  return points.map((p) => `${p.x},${p.y}`).join(" ");
+}
+
+function rotateY(x, z, deg) {
+  const rad = (deg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return {
+    x: x * cos - z * sin,
+    z: x * sin + z * cos,
+  };
+}
+
+function rotatePitch(y, z, deg) {
+  const rad = (deg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return {
+    y: y * cos - z * sin,
+    z: y * sin + z * cos,
+  };
+}
+
+function project3D(wx, wz, wy, cfg) {
+  const shiftedX = wx - cfg.centerWorldX;
+  const shiftedZ = wz - cfg.centerWorldZ;
+  const ry = rotateY(shiftedX, shiftedZ, cfg.yawDeg);
+  const rp = rotatePitch(wy, ry.z, cfg.pitchDeg);
+  return {
+    x: cfg.cx + ry.x * cfg.scale + cfg.panX,
+    y: cfg.groundY - rp.y * cfg.heightScale - rp.z * cfg.depthY + cfg.panY,
+    depth: rp.z,
+  };
+}
+
+function vypocitajKameruRealistickehoPohladu(visible, width, height, camera) {
+  const minLeft = Math.min(...visible.map((s) => Math.min(s.top.left, s.bottom.left)));
+  const maxRight = Math.max(...visible.map((s) => Math.max(s.top.right, s.bottom.right)));
+  const minFront = Math.min(...visible.map((s) => Math.min(s.top.zFront, s.bottom.zFront)));
+  const maxBack = Math.max(...visible.map((s) => Math.max(s.top.zBack, s.bottom.zBack)));
+  const maxTop = Math.max(...visible.map((s) => Math.max(s.top.yTop, s.bottom.yTop)));
+
+  const worldWidth = Math.max(maxRight - minLeft, 1);
+  const worldDepth = Math.max(maxBack - minFront, 1);
+  const worldHeight = Math.max(maxTop, 1);
+
+  const scaleByWidth = (width * 0.50) / worldWidth;
+  const scaleByDepth = (width * 0.28) / worldDepth;
+  const scaleByHeight = (height * 0.40) / worldHeight;
+  const baseScale = Math.min(scaleByWidth, scaleByDepth, scaleByHeight);
+  const scale = baseScale * camera.zoom;
+
+  return {
+    cx: width * 0.66,
+    groundY: height * 0.87,
+    centerWorldX: maxRight - worldWidth * 0.18,
+    centerWorldZ: minFront + worldDepth * 0.52,
+    yawDeg: camera.yawDeg,
+    pitchDeg: camera.pitchDeg,
+    panX: camera.panX,
+    panY: camera.panY,
+    scale,
+    depthY: scale * 0.20,
+    heightScale: scale * 0.86,
+  };
+}
+
+function spustiDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.rel = "noopener";
+  link.style.display = "none";
+  document.body.appendChild(link);
+  requestAnimationFrame(() => {
+    link.click();
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+      if (link.parentNode) link.parentNode.removeChild(link);
+    }, 800);
+  });
+}
+
+function downloadSvg(containerRef, filename) {
+  const svg = containerRef.current?.querySelector("svg");
+  if (!svg) return;
+  const clone = svg.cloneNode(true);
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  clone.setAttribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
+  const serializer = new XMLSerializer();
+  const svgString = serializer.serializeToString(clone);
+  const blob = new Blob([svgString], { type: "image/svg+xml;charset=utf-8" });
+  spustiDownload(blob, filename);
+}
+
+function downloadJson(data, filename) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
+  spustiDownload(blob, filename);
+}
+
+function Field({ label, value, onChange, error }) {
+  return (
+    <label className="space-y-1 text-sm text-slate-700">
+      <span>{label}</span>
+      <input
+        type="number"
+        min="0"
+        className={`w-full rounded-xl border bg-white px-3 py-2 outline-none ${error ? "border-rose-500 focus:border-rose-600" : "border-slate-300 focus:border-slate-900"}`}
+        value={value}
+        onChange={onChange}
+      />
+      {error && <div className="text-xs text-rose-700">{error}</div>}
+    </label>
+  );
+}
+
+function PreviewModal({ title, onClose, children }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      <div className="w-full max-w-6xl rounded-2xl bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b px-5 py-4">
+          <div className="text-base font-semibold text-slate-900">{title}</div>
+          <Button variant="outline" className="rounded-xl" onClick={onClose}>Zavrieť</Button>
+        </div>
+        <div className="p-4">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function drawConcreteCuboid3D(block, farba, cfg, keyPrefix, textureId) {
+  const flb = project3D(block.left, block.zFront, block.yBottom, cfg);
+  const frb = project3D(block.right, block.zFront, block.yBottom, cfg);
+  const flt = project3D(block.left, block.zFront, block.yTop, cfg);
+  const frt = project3D(block.right, block.zFront, block.yTop, cfg);
+
+  const blb = project3D(block.left, block.zBack, block.yBottom, cfg);
+  const brb = project3D(block.right, block.zBack, block.yBottom, cfg);
+  const blt = project3D(block.left, block.zBack, block.yTop, cfg);
+  const brt = project3D(block.right, block.zBack, block.yTop, cfg);
+
+  const frontFace = {
+    key: `${keyPrefix}-front`,
+    fill: farba.tien,
+    textureOpacity: 0.12,
+    pts: [flb, frb, frt, flt],
+    avgDepth: (flb.depth + frb.depth + frt.depth + flt.depth) / 4,
+  };
+
+  const topFace = {
+    key: `${keyPrefix}-top`,
+    fill: farba.vypln,
+    textureOpacity: 0.22,
+    pts: [flt, frt, brt, blt],
+    avgDepth: (flt.depth + frt.depth + brt.depth + blt.depth) / 4,
+  };
+
+  const rightFace = {
+    key: `${keyPrefix}-right`,
+    fill: farba.bocna,
+    textureOpacity: 0.10,
+    pts: [frb, brb, brt, frt],
+    avgDepth: (frb.depth + brb.depth + brt.depth + frt.depth) / 4,
+  };
+
+  const leftFace = {
+    key: `${keyPrefix}-left`,
+    fill: farba.bocna,
+    textureOpacity: 0.10,
+    pts: [flb, blb, blt, flt],
+    avgDepth: (flb.depth + blb.depth + blt.depth + flt.depth) / 4,
+  };
+
+  const sideFace = cfg.yawDeg <= 0 ? rightFace : leftFace;
+  const faces = [topFace, sideFace, frontFace].sort((a, b) => b.avgDepth - a.avgDepth);
+
+  return (
+    <g key={keyPrefix}>
+      {faces.map((face) => {
+        const pts = polygonPoints(face.pts);
+        return (
+          <g key={face.key}>
+            <polygon points={pts} fill={face.fill} stroke={farba.ciara} strokeWidth="1.1" />
+            <polygon points={pts} fill={`url(#${textureId})`} opacity={face.textureOpacity} />
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+function ViewControls({ camera, onZoomIn, onZoomOut, onRotateLeft, onRotateRight, onTiltUp, onTiltDown, onReset }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-2xl border bg-white/90 px-3 py-2 shadow-sm">
+      <div className="text-xs font-medium text-slate-600">Pohľad</div>
+      <Button size="sm" variant="outline" className="rounded-lg px-2 py-1 h-8" onClick={onZoomOut}>−</Button>
+      <Button size="sm" variant="outline" className="rounded-lg px-2 py-1 h-8" onClick={onZoomIn}>+</Button>
+      <Button size="sm" variant="outline" className="rounded-lg px-2 py-1 h-8" onClick={onRotateLeft}>↶</Button>
+      <Button size="sm" variant="outline" className="rounded-lg px-2 py-1 h-8" onClick={onRotateRight}>↷</Button>
+      <Button size="sm" variant="outline" className="rounded-lg px-2 py-1 h-8" onClick={onTiltUp}>↑</Button>
+      <Button size="sm" variant="outline" className="rounded-lg px-2 py-1 h-8" onClick={onTiltDown}>↓</Button>
+      <Button size="sm" variant="outline" className="rounded-lg px-2 py-1 h-8" onClick={onReset}>Reset</Button>
+      <div className="text-[11px] text-slate-500">zoom {camera.zoom.toFixed(2)} · uhol {camera.yawDeg}° · náklon {camera.pitchDeg}°</div>
+    </div>
+  );
+}
+
+export default function KlikatelnaVerziaSchodovV35NaklonAPosunMysou() {
+  const [pocetSchodov, setPocetSchodov] = useState(4);
+  const [schody, setSchody] = useState([vytvorSchod(1), vytvorSchod(2), vytvorSchod(3), vytvorSchod(4)]);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [modalView, setModalView] = useState(null);
+  const [showRealPreview, setShowRealPreview] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [camera, setCamera] = useState({ zoom: 1, yawDeg: -22, pitchDeg: 10, panX: 0, panY: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+
+  const frontWrapRef = useRef(null);
+  const sideWrapRef = useRef(null);
+  const realWrapRef = useRef(null);
+  const stairRefs = useRef({});
+  const dragRef = useRef({ dragging: false, startX: 0, startY: 0, startPanX: 0, startPanY: 0 });
+
+  useEffect(() => {
+    setSchody((prev) => {
+      const ciel = Math.min(Math.max(Number(pocetSchodov) || 1, 1), MAX_SCHODOV);
+      const nove = [...prev];
+      while (nove.length < ciel) nove.push(vytvorSchod(nove.length + 1));
+      while (nove.length > ciel) nove.pop();
+      return nove.map((item, idx) => ({ ...item, id: idx + 1, nazov: `Schod ${idx + 1}` }));
+    });
+    setActiveIndex((prev) => Math.min(prev, Math.max((Number(pocetSchodov) || 1) - 1, 0)));
+  }, [pocetSchodov]);
+
+  const modely = useMemo(() => schody.map(vypocitajModel), [schody]);
+  const ulozenia = useMemo(() => vypocitajUlozenie(modely), [modely]);
+  const validacie = useMemo(() => validujProjekt(modely, ulozenia), [modely, ulozenia]);
+  const firstInvalidIndex = useMemo(() => validacie.findIndex((v) => v.chyby.length > 0), [validacie]);
+  const canOpenReal = firstInvalidIndex === -1;
+  const pocetChyb = useMemo(() => validacie.reduce((sum, item) => sum + item.chyby.length, 0), [validacie]);
+
+  const activeModel = modely[activeIndex];
+  const activeValidation = validacie[activeIndex] || { chyby: [], fieldErrors: {} };
+
+  const zoomIn = () => setCamera((c) => ({ ...c, zoom: clampValue(Number((c.zoom + 0.1).toFixed(2)), 0.7, 1.8) }));
+  const zoomOut = () => setCamera((c) => ({ ...c, zoom: clampValue(Number((c.zoom - 0.1).toFixed(2)), 0.7, 1.8) }));
+  const rotateLeft = () => setCamera((c) => ({ ...c, yawDeg: clampValue(c.yawDeg - 8, -65, 65) }));
+  const rotateRight = () => setCamera((c) => ({ ...c, yawDeg: clampValue(c.yawDeg + 8, -65, 65) }));
+  const tiltUp = () => setCamera((c) => ({ ...c, pitchDeg: clampValue(c.pitchDeg + 2, 2, 24) }));
+  const tiltDown = () => setCamera((c) => ({ ...c, pitchDeg: clampValue(c.pitchDeg - 2, 2, 24) }));
+  const resetView = () => setCamera({ zoom: 1, yawDeg: -22, pitchDeg: 10, panX: 0, panY: 0 });
+
+  const startDrag = (e) => {
+    dragRef.current = {
+      dragging: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      startPanX: camera.panX,
+      startPanY: camera.panY,
+    };
+    setIsDragging(true);
+  };
+
+  const onDrag = (e) => {
+    if (!dragRef.current.dragging) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    setCamera((c) => ({
+      ...c,
+      panX: dragRef.current.startPanX + dx,
+      panY: dragRef.current.startPanY + dy,
+    }));
+  };
+
+  const stopDrag = () => {
+    dragRef.current.dragging = false;
+    setIsDragging(false);
+  };
+
+  const odklikniOpakovanieAkMenim = (item, zmenenyObsah) => {
+    if (!item.repeatPrevious) return zmenenyObsah;
+    return { ...zmenenyObsah, repeatPrevious: false };
+  };
+
+  const updateSchod = (index, pole, hodnota) => {
+    setSchody((prev) => prev.map((item, i) => {
+      if (i !== index) return item;
+      const updated = { ...item, [pole]: hodnota };
+      return odklikniOpakovanieAkMenim(item, updated);
+    }));
+    setNotice("");
+  };
+
+  const updateRozmer = (index, pole, hodnota) => {
+    setSchody((prev) => prev.map((item, i) => {
+      if (i !== index) return item;
+      const updated = { ...item, [pole]: clampNumber(hodnota, 0) };
+      return odklikniOpakovanieAkMenim(item, updated);
+    }));
+    setNotice("");
+  };
+
+  const updatePosun = (index, pole, hodnota) => {
+    setSchody((prev) => prev.map((item, i) => {
+      if (i !== index) return item;
+      const next = { ...item, [pole]: hodnota };
+      if (pole === "posunSmer" && hodnota === "center") next.posunCm = 0;
+      return odklikniOpakovanieAkMenim(item, next);
+    }));
+    setNotice("");
+  };
+
+  const toggleLevitation = (index, key) => {
+    setSchody((prev) => prev.map((item, i) => {
+      if (i !== index) return item;
+      const updated = { ...item, levitation: { ...item.levitation, [key]: !item.levitation[key] } };
+      return odklikniOpakovanieAkMenim(item, updated);
+    }));
+    setNotice("");
+  };
+
+  const toggleRepeatPrevious = (index) => {
+    if (index === 0) return;
+    setSchody((prev) => {
+      const next = [...prev];
+      const current = next[index];
+      if (current.repeatPrevious) {
+        next[index] = { ...current, repeatPrevious: false };
+        return next;
+      }
+      next[index] = skopirujSchodZPredosleho(next[index - 1], current);
+      return next;
+    });
+    setNotice("");
+  };
+
+  const jumpToInvalid = (index) => {
+    if (index < 0) return;
+    setActiveIndex(index);
+    setShowRealPreview(false);
+    setTimeout(() => {
+      const el = stairRefs.current[index];
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 50);
+  };
+
+  const tryOpenRealPreview = () => {
+    if (canOpenReal) {
+      setNotice("");
+      setShowRealPreview(true);
+      return;
+    }
+    setNotice("Najprv oprav prvý chybný schod. Realistický náhľad sa odomkne až keď budú všetky schody správne.");
+    jumpToInvalid(firstInvalidIndex);
+  };
+
+  const exportJson = () => {
+    const payload = {
+      schody: modely.map((model, index) => ({
+        cislo: index + 1,
+        rozmery_cm: { a: model.a, b: model.b, c: model.c },
+        farba: model.farbaData.nazov,
+        posun: { smer: model.posunSmer, cm: model.posunCm },
+        levitovanie: model.levitation,
+        opakovaniePredosleho: model.repeatPrevious,
+        vrchnyKvader: {
+          sirka_cm: model.a,
+          hlbka_cm: model.b,
+          vyska_cm: model.topH,
+        },
+        spodnyKvader: {
+          sirka_cm: model.bottomWidth,
+          hlbka_cm: model.bottomDepth,
+          vyska_cm: model.bottomH,
+          odsadenieVlavo_cm: model.insets.left,
+          odsadenieVpravo_cm: model.insets.right,
+          odsadenieSpredu_cm: model.insets.front,
+          zadnaStranaZarovno: true,
+        },
+        ulozenie: ulozenia[index],
+        validacia: validacie[index],
+      })),
+    };
+    downloadJson(payload, "schody-v3_5-export.json");
+  };
+
+  const renderFrontSvg = (large = false) => {
+    const minX = Math.min(...ulozenia.map((u) => u.leftOffset));
+    const maxX = Math.max(...ulozenia.map((u, idx) => u.leftOffset + modely[idx].a));
+    const maxY = modely.reduce((sum, item) => sum + item.c, 0);
+    const width = large ? 920 : 520;
+    const height = large ? 420 : 260;
+    const scaleX = (width - 120) / Math.max(maxX - minX, 1);
+    const scaleY = (height - 80) / Math.max(maxY, 1);
+    const x0 = 60 - minX * scaleX;
+    const baseY = height - 40;
+
+    return (
+      <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} className="w-full h-auto rounded-xl border bg-white">
+        <rect x="0" y="0" width={width} height={height} fill="#ffffff" />
+        <text x={width / 2} y="22" textAnchor="middle" className="fill-slate-800 text-[14px] font-semibold">Pohľad spredu</text>
+        {modely.map((model, index) => {
+          const u = ulozenia[index];
+          const leftX = x0 + u.leftOffset * scaleX;
+          const rightX = leftX + model.a * scaleX;
+          const bottomY = baseY - u.baseHeight * scaleY;
+          const splitY = bottomY - model.bottomH * scaleY;
+          const topY = splitY - model.topH * scaleY;
+          const innerLeft = leftX + model.insets.left * scaleX;
+          const innerRight = rightX - model.insets.right * scaleX;
+          const err = validacie[index]?.chyby?.length > 0;
+          const prekrytie = validacie[index]?.prekrytie;
+          return (
+            <g key={`front-${model.id}`}>
+              <rect x={leftX} y={topY} width={Math.max(rightX - leftX, 0)} height={Math.max(splitY - topY, 0)} fill={err ? "#FEE2E2" : model.farbaData.vypln} stroke={err ? "#DC2626" : model.farbaData.ciara} strokeWidth={err ? 2.4 : 1.5} />
+              <rect x={innerLeft} y={splitY} width={Math.max(innerRight - innerLeft, 0)} height={Math.max(bottomY - splitY, 0)} fill={err ? "#FCA5A5" : model.farbaData.vyplnSvetla} stroke={err ? "#DC2626" : model.farbaData.ciara} strokeWidth="1.1" />
+              <text x={(leftX + rightX) / 2} y={topY - 8} textAnchor="middle" className="fill-slate-900 text-[12px] font-semibold">{model.nazov}</text>
+              {typeof prekrytie === "number" && <text x={(leftX + rightX) / 2} y={bottomY + 16} textAnchor="middle" className={`text-[11px] font-semibold ${prekrytie < MIN_PREKRYTIE_CM ? "fill-rose-700" : "fill-slate-700"}`}>prekrytie = {prekrytie.toFixed(2)} cm</text>}
+            </g>
+          );
+        })}
+      </svg>
+    );
+  };
+
+  const renderSideSvg = (large = false) => {
+    const minX = Math.min(...ulozenia.map((u) => Math.min(u.upperFront, u.lowerFront)));
+    const maxX = Math.max(...ulozenia.map((u, idx) => u.upperFront + modely[idx].b));
+    const maxY = modely.reduce((sum, item) => sum + item.c, 0);
+    const width = large ? 920 : 520;
+    const height = large ? 420 : 260;
+    const scaleX = (width - 120) / Math.max(maxX - minX, 1);
+    const scaleY = (height - 80) / Math.max(maxY, 1);
+    const x0 = 60 - minX * scaleX;
+    const baseY = height - 40;
+
+    return (
+      <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} className="w-full h-auto rounded-xl border bg-white">
+        <rect x="0" y="0" width={width} height={height} fill="#ffffff" />
+        <text x={width / 2} y="22" textAnchor="middle" className="fill-slate-800 text-[14px] font-semibold">Pohľad zboku</text>
+        {modely.map((model, index) => {
+          const u = ulozenia[index];
+          const upperFrontX = x0 + u.upperFront * scaleX;
+          const lowerFrontX = x0 + (u.upperFront + model.insets.front) * scaleX;
+          const backX = x0 + (u.upperFront + model.b) * scaleX;
+          const bottomY = baseY - u.baseHeight * scaleY;
+          const splitY = bottomY - model.bottomH * scaleY;
+          const topY = splitY - model.topH * scaleY;
+          const err = validacie[index]?.chyby?.length > 0;
+          const topPath = [
+            `M ${upperFrontX} ${topY}`,
+            `L ${backX} ${topY}`,
+            `L ${backX} ${splitY}`,
+            `L ${upperFrontX} ${splitY}`,
+            "Z",
+          ].join(" ");
+          const bottomPath = [
+            `M ${lowerFrontX} ${splitY}`,
+            `L ${backX} ${splitY}`,
+            `L ${backX} ${bottomY}`,
+            `L ${lowerFrontX} ${bottomY}`,
+            "Z",
+          ].join(" ");
+          const refX = x0 + ((model.levitation.front ? u.lowerFront : u.upperFront) * scaleX);
+          const prevBackX = index > 0 ? x0 + ((ulozenia[index - 1].upperFront + modely[index - 1].b) * scaleX) : null;
+
+          return (
+            <g key={`side-${model.id}`}>
+              <path d={topPath} fill={err ? "#FEE2E2" : model.farbaData.vypln} stroke={err ? "#DC2626" : model.farbaData.ciara} strokeWidth={err ? 2.4 : 1.6} />
+              <path d={bottomPath} fill={err ? "#FCA5A5" : model.farbaData.vyplnSvetla} stroke={err ? "#DC2626" : model.farbaData.ciara} strokeWidth="1.1" />
+              <text x={(upperFrontX + backX) / 2} y={topY - 8} textAnchor="middle" className="fill-slate-900 text-[12px] font-semibold">{model.nazov}</text>
+              {index > 0 && prevBackX !== null && (
+                <g>
+                  <line x1={refX} y1="42" x2={refX} y2={height - 20} stroke="#DC2626" strokeWidth="1" strokeDasharray="4 4" />
+                  <line x1={prevBackX} y1="42" x2={prevBackX} y2={height - 20} stroke="#0f172a" strokeWidth="1" strokeDasharray="4 4" />
+                  <line x1={refX} y1={52 + index * 14} x2={prevBackX} y2={52 + index * 14} stroke="#0f172a" strokeWidth="1.1" />
+                  <text x={(refX + prevBackX) / 2} y={46 + index * 14} textAnchor="middle" className="fill-slate-800 text-[12px] font-semibold">2 cm</text>
+                </g>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    );
+  };
+
+  const renderRealisticSvg = (large = false) => {
+    const visibleCount = canOpenReal ? modely.length : Math.max(firstInvalidIndex, 0);
+    const visible = modely.slice(0, visibleCount).map((model, index) => {
+      const u = ulozenia[index];
+      return {
+        id: model.id,
+        farba: model.farbaData,
+        top: {
+          left: u.leftOffset,
+          right: u.leftOffset + model.a,
+          zFront: u.upperFront,
+          zBack: u.upperFront + model.b,
+          yBottom: u.baseHeight + model.bottomH,
+          yTop: u.baseHeight + model.c,
+        },
+        bottom: {
+          left: u.leftOffset + model.insets.left,
+          right: u.leftOffset + model.a - model.insets.right,
+          zFront: u.upperFront + model.insets.front,
+          zBack: u.upperFront + model.b,
+          yBottom: u.baseHeight,
+          yTop: u.baseHeight + model.bottomH,
+        },
+      };
+    });
+
+    const width = large ? 1200 : 900;
+    const height = large ? 760 : 520;
+
+    if (visible.length === 0) {
+      return (
+        <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} className="w-full h-auto rounded-2xl border bg-white">
+          <text x={width / 2} y={height / 2} textAnchor="middle" className="fill-slate-500 text-[18px] font-semibold">Najprv oprav chyby, potom sa zobrazí realistický náhľad.</text>
+        </svg>
+      );
+    }
+
+    const cfg = vypocitajKameruRealistickehoPohladu(visible, width, height, camera);
+    const rendered = [...visible].sort((a, b) => b.top.zFront - a.top.zFront);
+
+    return (
+      <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} className="w-full h-auto rounded-2xl border bg-white">
+        <defs>
+          <linearGradient id="bgGradV35" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#f8f8f8" />
+            <stop offset="100%" stopColor="#ececec" />
+          </linearGradient>
+          <linearGradient id="groundGradV35" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#8f857b" />
+            <stop offset="100%" stopColor="#6a625b" />
+          </linearGradient>
+
+          <filter id="noiseNaturalV35" x="-20%" y="-20%" width="140%" height="140%">
+            <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="7" result="noise" />
+            <feColorMatrix type="saturate" values="0" />
+            <feComponentTransfer>
+              <feFuncA type="table" tableValues="0 0.12" />
+            </feComponentTransfer>
+          </filter>
+          <rect id="speckleRectNaturalV35" x="0" y="0" width="100" height="100" filter="url(#noiseNaturalV35)" fill="#7c7c78" />
+          <pattern id="patternNaturalV35" width="100" height="100" patternUnits="userSpaceOnUse">
+            #speckleRectNaturalV35
+          </pattern>
+
+          <filter id="noiseAnthraciteV35" x="-20%" y="-20%" width="140%" height="140%">
+            <feTurbulence type="fractalNoise" baseFrequency="0.75" numOctaves="2" seed="11" result="noise" />
+            <feColorMatrix type="saturate" values="0" />
+            <feComponentTransfer>
+              <feFuncA type="table" tableValues="0 0.16" />
+            </feComponentTransfer>
+          </filter>
+          <rect id="speckleRectAnthraciteV35" x="0" y="0" width="100" height="100" filter="url(#noiseAnthraciteV35)" fill="#c8ccd4" />
+          <pattern id="patternAnthraciteV35" width="100" height="100" patternUnits="userSpaceOnUse">
+            <use href="#speckleRectAnthraciteV35" />
+          </pattern>
+        </defs>
+
+        <rect x="0" y="0" width={width} height={height * 0.45} fill="url(#bgGradV35)" />
+        <rect x="0" y={height * 0.45} width={width} height={height * 0.55} fill="url(#groundGradV35)" />
+        <text x={width / 2} y="30" textAnchor="middle" className="fill-slate-800 text-[16px] font-semibold">Realistický náhľad – náklon a posun myšou</text>
+
+        {rendered.map((step) => {
+          const textureId = step.farba.nazov === "Antracitový betón" ? "patternAnthraciteV35" : "patternNaturalV35";
+          const shadowPoints = [
+            project3D(step.top.left, step.top.zFront + 10, 0, cfg),
+            project3D(step.top.right, step.top.zFront + 10, 0, cfg),
+            project3D(step.top.right, step.top.zBack + 28, 0, cfg),
+            project3D(step.top.left, step.top.zBack + 28, 0, cfg),
+          ];
+
+          return (
+            <g key={`step-${step.id}`}>
+              <polygon points={polygonPoints(shadowPoints)} fill="#000000" opacity="0.13" />
+              {drawConcreteCuboid3D(step.bottom, { ...step.farba, vypln: step.farba.vyplnSvetla }, cfg, `bottom-${step.id}`, textureId)}
+              {drawConcreteCuboid3D(step.top, step.farba, cfg, `top-${step.id}`, textureId)}
+            </g>
+          );
+        })}
+      </svg>
+    );
+  };
+
+  const sidebarItems = modely.map((model, index) => ({ model, index, stav: statusSchodu(validacie[index] || { chyby: [] }) }));
+
+  return (
+    <div className="min-h-screen bg-slate-50 p-4 md:p-6">
+      <div className="mx-auto max-w-[1600px] space-y-6">
+        <div className="flex flex-col gap-4 rounded-2xl border bg-white p-4 shadow-sm lg:flex-row lg:items-end lg:justify-between">
+          <div className="space-y-1">
+            <h1 className="text-3xl font-bold tracking-tight text-slate-900">Konfigurátor schodov – v3.5 náklon a posun myšou</h1>
+            <p className="text-sm text-slate-600">Pribudol jemný náklon hore a dolu a možnosť chytiť myšou realistický náhľad a posunúť schody v zábere. Export, 3D ovládanie, opakovanie schodu aj povrch ostávajú zachované.</p>
+          </div>
+          <div className="grid gap-3 md:grid-cols-[180px_220px_auto] lg:items-end">
+            <label className="space-y-1 text-sm text-slate-700">
+              <span>Počet schodov</span>
+              <input type="number" min="1" max={MAX_SCHODOV} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 outline-none focus:border-slate-900" value={pocetSchodov} onChange={(e) => setPocetSchodov(Math.min(Math.max(Number(e.target.value) || 1, 1), MAX_SCHODOV))} />
+            </label>
+            <div className={`rounded-xl border px-4 py-3 text-sm ${pocetChyb > 0 ? "border-rose-200 bg-rose-50 text-rose-700" : "border-emerald-200 bg-emerald-50 text-emerald-700"}`}>
+              <div className="font-semibold">Stav projektu</div>
+              <div>{pocetChyb > 0 ? `Chyby: ${pocetChyb}` : "Všetko je v poriadku"}</div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" className="rounded-xl" onClick={exportJson}>Export JSON</Button>
+              <Button className="rounded-xl" onClick={tryOpenRealPreview}>Realistický náhľad</Button>
+              <Button variant="secondary" className="rounded-xl" disabled={!showRealPreview} onClick={() => downloadSvg(realWrapRef, "realisticky-nahlad-v3_5.svg")}>Stiahnuť obrázok</Button>
+            </div>
+          </div>
+        </div>
+
+        {notice && <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">{notice}</div>}
+
+        <div className="grid gap-6 xl:grid-cols-[320px_1fr]">
+          <Card className="rounded-2xl shadow-sm">
+            <CardHeader>
+              <CardTitle>Schody</CardTitle>
+              <CardDescription>Pri každom schode od Schodu 2 môžeš zapnúť opakovanie predchádzajúceho schodu.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {sidebarItems.map(({ model, index, stav }) => (
+                <button
+                  key={model.id}
+                  ref={(el) => { stairRefs.current[index] = el; }}
+                  type="button"
+                  onClick={() => setActiveIndex(index)}
+                  className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-3 text-left ${activeIndex === index ? "border-slate-900 bg-slate-100" : "border-slate-200 bg-white hover:bg-slate-50"}`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-900">{model.nazov}</div>
+                    {index > 0 && (
+                      <label className="mt-1 flex items-center gap-2 text-xs text-slate-600" onClick={(e) => e.stopPropagation()}>
+                        <input type="checkbox" checked={!!model.repeatPrevious} onChange={() => toggleRepeatPrevious(index)} className="h-3.5 w-3.5" />
+                        <span>Opakovať ako {modely[index - 1]?.nazov.toLowerCase()}</span>
+                      </label>
+                    )}
+                  </div>
+                  <span className={`h-3 w-3 shrink-0 rounded-full ${stav === "ok" ? "bg-emerald-500" : "bg-rose-500"}`} />
+                </button>
+              ))}
+            </CardContent>
+          </Card>
+
+          <Card className="rounded-2xl shadow-sm">
+            <CardHeader>
+              <CardTitle>{activeModel.nazov}</CardTitle>
+              <CardDescription>
+                Zadaj rozmery, farbu, levitovanie a bočný posun.
+                {activeModel.repeatPrevious && activeIndex > 0 ? ` Tento schod je aktuálne nastavený ako kópia ${modely[activeIndex - 1].nazov.toLowerCase()}.` : " Keď ho ručne zmeníš, opakovanie sa automaticky vypne."}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              <div className="space-y-3">
+                <h2 className="text-sm font-semibold text-slate-900">Rozmery v centimetroch</h2>
+                <div className="grid gap-3 md:grid-cols-3">
+                  <Field label="Šírka (a)" value={activeModel.a} onChange={(e) => updateRozmer(activeIndex, "a", e.target.value)} error={activeValidation.fieldErrors?.a} />
+                  <Field label="Hĺbka (b)" value={activeModel.b} onChange={(e) => updateRozmer(activeIndex, "b", e.target.value)} error={activeValidation.fieldErrors?.b} />
+                  <Field label="Výška (c)" value={activeModel.c} onChange={(e) => updateRozmer(activeIndex, "c", e.target.value)} error={activeValidation.fieldErrors?.c} />
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <h2 className="text-sm font-semibold text-slate-900">Farba</h2>
+                <div className="grid gap-3 md:grid-cols-2">
+                  {Object.entries(FARBY).map(([key, farba]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => updateSchod(activeIndex, "farba", key)}
+                      className={`flex items-center gap-3 rounded-2xl border px-4 py-3 text-left ${activeModel.farba === key ? "border-slate-900 bg-slate-100" : "border-slate-200 bg-white"}`}
+                    >
+                      <span className={`h-4 w-4 rounded-sm border ${activeModel.farba === key ? "bg-slate-900 border-slate-900" : "bg-white border-slate-400"}`} />
+                      <span className="inline-block h-5 w-5 rounded-full border" style={{ backgroundColor: farba.vypln, borderColor: farba.ciara }} />
+                      <span className="text-sm text-slate-800">{farba.nazov}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <h2 className="text-sm font-semibold text-slate-900">Levitovanie</h2>
+                <div className="grid gap-3 md:grid-cols-3 rounded-2xl border border-slate-200 bg-white p-4">
+                  {[["front", "Zpredu"], ["left", "Zľava"], ["right", "Zprava"]].map(([key, text]) => (
+                    <label key={`${activeModel.id}-${key}`} className="flex items-center gap-3 text-sm text-slate-700">
+                      <input type="checkbox" checked={activeModel.levitation[key]} onChange={() => toggleLevitation(activeIndex, key)} className="h-4 w-4" />
+                      <span>{text}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <h2 className="text-sm font-semibold text-slate-900">Bočný posun</h2>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <label className="space-y-1 text-sm text-slate-700">
+                    <span>Smer posunu</span>
+                    <select className={`w-full rounded-xl border bg-white px-3 py-2 outline-none ${activeValidation.fieldErrors?.posun ? "border-rose-500 focus:border-rose-600" : "border-slate-300 focus:border-slate-900"}`} value={activeModel.posunSmer} onChange={(e) => updatePosun(activeIndex, "posunSmer", e.target.value)}>
+                      <option value="center">Na stred</option>
+                      <option value="left">Doľava</option>
+                      <option value="right">Doprava</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1 text-sm text-slate-700">
+                    <span>Posun v cm</span>
+                    <input type="number" min="0" className={`w-full rounded-xl border bg-white px-3 py-2 outline-none ${activeValidation.fieldErrors?.posun ? "border-rose-500 focus:border-rose-600" : "border-slate-300 focus:border-slate-900"}`} value={activeModel.posunCm} onChange={(e) => updatePosun(activeIndex, "posunCm", clampNumber(e.target.value, 0))} disabled={activeModel.posunSmer === "center"} />
+                    {activeValidation.fieldErrors?.posun && <div className="text-xs text-rose-700">{activeValidation.fieldErrors.posun}</div>}
+                  </label>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 space-y-1">
+                <div><span className="font-semibold">Opakovanie predchádzajúceho:</span> {activeModel.repeatPrevious ? "áno" : "nie"}</div>
+                <div><span className="font-semibold">Horný kváder:</span> {activeModel.a} × {activeModel.b} × {activeModel.topH.toFixed(2)} cm</div>
+                <div><span className="font-semibold">Spodný kváder:</span> {activeModel.bottomWidth.toFixed(0)} × {activeModel.bottomDepth.toFixed(0)} × {activeModel.bottomH.toFixed(2)} cm</div>
+                <div><span className="font-semibold">Odsadenie zľava:</span> {activeModel.insets.left} cm</div>
+                <div><span className="font-semibold">Odsadenie zprava:</span> {activeModel.insets.right} cm</div>
+                <div><span className="font-semibold">Odsadenie spredu:</span> {activeModel.insets.front} cm</div>
+                <div><span className="font-semibold">Zadná strana:</span> zarovno</div>
+                {typeof activeValidation.prekrytie === "number" && <div><span className="font-semibold">Bočné prekrytie:</span> {activeValidation.prekrytie.toFixed(2)} cm</div>}
+              </div>
+
+              {activeValidation.chyby.length > 0 && (
+                <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700 space-y-1">
+                  <div className="font-semibold">Chyby schodu</div>
+                  {activeValidation.chyby.map((chyba, idx) => <div key={`${activeModel.id}-chyba-${idx}`}>• {chyba}</div>)}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Card className="rounded-2xl shadow-sm">
+            <CardHeader>
+              <CardTitle>Pohľad spredu</CardTitle>
+              <CardDescription>Čistý pohľad spredu na 2 bloky. Bez rušivých častí navyše.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div ref={frontWrapRef}>
+                <button type="button" className="block w-full text-left" onClick={() => setModalView("front")}>{renderFrontSvg(false)}</button>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card className="rounded-2xl shadow-sm">
+            <CardHeader>
+              <CardTitle>Pohľad zboku</CardTitle>
+              <CardDescription>Čistý pohľad zboku na 2 bloky. Zadná strana spodku ostáva zarovno.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div ref={sideWrapRef}>
+                <button type="button" className="block w-full text-left" onClick={() => setModalView("side")}>{renderSideSvg(false)}</button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        <Card className="rounded-2xl shadow-sm">
+          <CardHeader>
+            <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+              <div>
+                <CardTitle>Realistický náhľad</CardTitle>
+                <CardDescription>Priblíženie, otočenie, jemný náklon hore a dolu a možnosť chytiť myšou náhľad a posunúť schody v zábere.</CardDescription>
+              </div>
+              <ViewControls
+                camera={camera}
+                onZoomIn={zoomIn}
+                onZoomOut={zoomOut}
+                onRotateLeft={rotateLeft}
+                onRotateRight={rotateRight}
+                onTiltUp={tiltUp}
+                onTiltDown={tiltDown}
+                onReset={resetView}
+              />
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {!showRealPreview ? (
+              <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center text-sm text-slate-600">
+                Klikni na tlačidlo <span className="font-semibold">Realistický náhľad</span> hore. Ak sú všetky schody správne, otvorí sa čistý prezentačný pohľad.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div
+                  ref={realWrapRef}
+                  className={`rounded-2xl ${isDragging ? "cursor-grabbing" : "cursor-grab"}`}
+                  onMouseDown={startDrag}
+                  onMouseMove={onDrag}
+                  onMouseUp={stopDrag}
+                  onMouseLeave={stopDrag}
+                >
+                  {renderRealisticSvg(false)}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="outline" className="rounded-xl" onClick={() => setModalView("real")}>Otvoriť veľký náhľad</Button>
+                  <Button variant="secondary" className="rounded-xl" onClick={() => downloadSvg(realWrapRef, "realisticky-nahlad-v3_5.svg")}>Stiahnuť obrázok</Button>
+                  <div className="text-xs text-slate-500">Tip: podrž ľavé tlačidlo myši a potiahni náhľad, aby si si schody posunul v zábere.</div>
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {modalView === "front" && <PreviewModal title="Pohľad spredu" onClose={() => setModalView(null)}>{renderFrontSvg(true)}</PreviewModal>}
+      {modalView === "side" && <PreviewModal title="Pohľad zboku" onClose={() => setModalView(null)}>{renderSideSvg(true)}</PreviewModal>}
+      {modalView === "real" && (
+        <PreviewModal title="Realistický náhľad" onClose={() => setModalView(null)}>
+          <div className="mb-3 flex justify-end">
+            <ViewControls
+              camera={camera}
+              onZoomIn={zoomIn}
+              onZoomOut={zoomOut}
+              onRotateLeft={rotateLeft}
+              onRotateRight={rotateRight}
+              onTiltUp={tiltUp}
+              onTiltDown={tiltDown}
+              onReset={resetView}
+            />
+          </div>
+          <div
+            className={`rounded-2xl ${isDragging ? "cursor-grabbing" : "cursor-grab"}`}
+            onMouseDown={startDrag}
+            onMouseMove={onDrag}
+            onMouseUp={stopDrag}
+            onMouseLeave={stopDrag}
+          >
+            {renderRealisticSvg(true)}
+          </div>
+          <div className="mt-3 text-xs text-slate-500">Tip: podrž ľavé tlačidlo myši a potiahni náhľad, aby si si schody posunul v zábere.</div>
+        </PreviewModal>
+      )}
+    </div>
+  );
+}
